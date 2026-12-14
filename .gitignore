@@ -1,6 +1,7 @@
 # Ignore all CSV files except the tracked example
 *.csv
 !example.csv
+!numerical/outputs/runs.csv
 *.DS_Store
 .claude/
 
@@ -16,7 +17,13 @@ berka/berka-dataset/
 berka/figs/
 berka/other/
 bank/
-sarafu/*.pdf
+
+# Sarafu: the data cannot be redistributed, so only these four files are tracked
+sarafu/*
+!sarafu/README.md
+!sarafu/prepare_data.py
+!sarafu/run_simulations.py
+!sarafu/plot_figures.py
 
 # Local scratch
 tmp/

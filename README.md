@@ -59,9 +59,9 @@ src/                 model + batch runner
   dists.py             distributions (power law, copula, etc.)
   execution.py         single-run + batch driver
   simulations.py       CLI entry point
-numerical/           numerical solutions for P(m), P(w)
+numerical/           numerical solutions for P(m), P(w), and the simulations they are compared with
 berka/               empirical analysis on the Berka dataset
-sarafu/              pointers for analysis on the Sarafu dataset (not runnable)
+sarafu/              the calibrated model against the Sarafu dataset, reproducible once the data are downloaded
 example.ipynb        minimal usage example
 tutorial.ipynb       batch-mode walkthrough
 environment.yml      conda environment

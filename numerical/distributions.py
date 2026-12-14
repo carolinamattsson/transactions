@@ -10,31 +10,32 @@ as described in:
 
 The key distributions are:
 
-    P(m) = ∫ NB(m; r_eff(s), p(s)) h(s) ds       [Eq. 29 / 30 of SM]
+    P(m) = ∫ NB(m; r_eff(s), p(s)) h(s) ds       [Eqs. 30 and 32 of SM]
     
-    P(w) = ∫∫∫ Pois(w; ρκ) Gamma(κ) Beta(ρ) dρ dκ h(s) ds   [Eq. 43 of SM]
+    P(w) = ∫∫∫ Pois(w; ρκ) Gamma(κ) Beta(ρ) dρ dκ h(s) ds   [Eq. 46 of SM]
 
 where NB uses the (n, p) parametrization with n = r and p = r/(r+λ).
 
 Two sources of overdispersion are modeled:
     - Global overdispersion (r parameter): correlation from co-jumping,
       where walkers arriving together create correlated occupancy.
-      r(s) = (1 - ⟨s⟩) / s  [Eq. 16 of SM]
+      r(s) = (1 - ⟨s⟩) / s  [Eq. 27 of SM]
     
     - Local overdispersion (ξ parameter): variance in individual spending
       behavior modeled by Beta-Binomial transactions.
-      Combined via: 1/r_eff = 1/r + 1/ξ  [Eq. 20 of SM]
+      Combined via: 1/r_eff = 1/r + 1/ξ  [Eq. 31 of SM]
 
 Numerical methods:
     - Log-space arithmetic with log-sum-exp for stability
     - Trapezoidal integration on log-spaced grids
-    - Grid sizes: n_s=5000 for 1D integrals; n_s=200, n_κ=100, n_ρ=50 for P(w)
+    - Grid sizes: n_s=5000 for 1D integrals; for P(w) at finite ξ, n_s=200 and
+      n_ρ=2000 (uniform in logit ρ), with the κ integral done in closed form
 
 Author: Carolina Mattsson (with code assistance from Claude, Anthropic)
 """
 
 import numpy as np
-from scipy.special import gammaln, betaln
+from scipy.special import gammaln, betaln, betainc, expit, log_expit
 from typing import Dict, List, Optional, Tuple
 import warnings
 
@@ -261,7 +262,7 @@ def log_gamma_pdf(kappa: float, r: float, lambda_s: float) -> float:
     Parameters
     ----------
     kappa : float
-        The random variable (κ in SM Eq. 43)
+        The random variable (κ in SM Eq. 46)
     r : float
         Shape parameter
     lambda_s : float
@@ -286,7 +287,7 @@ def log_beta_pdf(rho: float, alpha: float, beta: float) -> float:
     Parameters
     ----------
     rho : float
-        The random variable (ρ in SM Eq. 43)
+        The random variable (ρ in SM Eq. 46)
     alpha, beta : float
         Shape parameters
     """
@@ -306,7 +307,7 @@ def compute_r_global(s: float, s_mean: float) -> float:
     """
     Compute global overdispersion parameter r(s).
     
-    r(s) = (1 - ⟨s⟩_h) / s   [SM Eq. 16]
+    r(s) = (1 - ⟨s⟩_h) / s   [SM Eq. 27]
     
     This captures correlation from co-jumping: walkers that jump together
     to the same destination create correlated occupancy. The form r ∝ 1/s
@@ -334,7 +335,7 @@ def compute_r_effective(s: float, s_mean: float, xi: float) -> float:
     """
     Compute effective overdispersion parameter combining global and local.
     
-    1/r_eff = 1/r + 1/ξ   [SM Eq. 20]
+    1/r_eff = 1/r + 1/ξ   [SM Eq. 31]
     
     where:
         - r = (1-⟨s⟩)/s is global overdispersion (from co-jumping)
@@ -672,19 +673,29 @@ def Pw_poisson(w: int, params: Dict) -> float:
 # =============================================================================
 
 def Pw_single_local(w: int, params: Dict, xi: float,
-                    n_kappa: int = 100, n_rho: int = 50, n_s: int = 200,
-                    kappa_range_sigmas: float = 6.0) -> float:
+                    n_rho: int = 2000, n_s: int = 200,
+                    logit_range: float = 40.0) -> float:
     """
-    Compute P(w) with local overdispersion via Poisson-Gamma-Beta integral.
-    
-    From SM Eq. 43:
-        P(w) = ∫_s h(s) [∫∫ Pois(w; ρκ) Gamma(κ; r_eff, λ_s) 
+    Compute P(w) for finite ξ (Beta-Binomial transaction sizes).
+
+    From SM Eq. 46:
+        P(w) = ∫_s h(s) [∫∫ Pois(w; ρκ) Gamma(κ; r_eff, λ_s)
                               Beta(ρ; ξs, ξ(1-s)) dρ dκ] ds
-    
-    The inner 2D integral uses the mixture representations:
-        - NB = Poisson-Gamma mixture
-        - BetaBinomial = Binomial-Beta mixture
-    
+
+    with λ_s = K₀/s, 1/r_eff(s) = s/(1-⟨s⟩) + 1/ξ, and Gamma(κ; shape, mean).
+
+    The integral over κ is done in closed form: a Poisson whose mean ρκ is
+    Gamma-distributed is a Negative Binomial with the same shape, so
+
+        P(w | s) = ∫ NB(w; r_eff(s), mean = ρ λ_s) Beta(ρ; ξs, ξ(1-s)) dρ
+
+    The integral over ρ is trapezoidal on a grid uniform in t = logit(ρ),
+    t in [-logit_range, logit_range]. In t the integrand is smooth and decays
+    exponentially on both sides, including when ξs < 1 or ξ(1-s) < 1 and the
+    Beta density diverges at ρ = 0 or ρ = 1. The probability that ρ lies
+    beyond the grid is added in closed form: below it only w = 0 is possible,
+    above it the Negative Binomial takes its value at ρ = 1.
+
     Parameters
     ----------
     w : int
@@ -692,16 +703,14 @@ def Pw_single_local(w: int, params: Dict, xi: float,
     params : dict
         Model parameters
     xi : float
-        Local overdispersion (Beta-Binomial precision)
-    n_kappa : int
-        Grid points for κ (Gamma) integration
+        Precision of the Beta-Binomial (finite)
     n_rho : int
-        Grid points for ρ (Beta) integration
+        Grid points for ρ integration (more are used when ξ is large)
     n_s : int
         Grid points for s integration
-    kappa_range_sigmas : float
-        How many std deviations to span for κ grid
-        
+    logit_range : float
+        Half-width of the ρ grid in logit(ρ)
+
     Returns
     -------
     float
@@ -709,79 +718,63 @@ def Pw_single_local(w: int, params: Dict, xi: float,
     """
     if np.isinf(xi):
         return Pw_single_global(w, params, n_s=n_s*25)  # Use finer grid
-    
+
     s_min = params['s_min']
     s_max = params['s_max']
     K0 = params['K0']
     s_mean = params['s_mean']
-    
-    s_grid = np.logspace(np.log10(s_min), np.log10(s_max), n_s)
-    log_w_fact = gammaln(w + 1)
-    
-    def inner_integral(s):
-        """Compute the 2D integral over (κ, ρ) for fixed s."""
-        lambda_s = K0 / s
-        r_eff = compute_r_effective(s, s_mean, xi)
-        alpha_s = xi * s
-        beta_s = xi * (1 - s)
-        
-        # Set up κ grid centered on mean λ_s with spread based on variance
-        kappa_std = lambda_s / np.sqrt(max(r_eff, 0.1))
-        kappa_min = max(lambda_s - kappa_range_sigmas * kappa_std, 1e-10)
-        kappa_max = lambda_s + kappa_range_sigmas * kappa_std
-        kappa_grid = np.logspace(np.log10(max(kappa_min, 1e-10)),
-                                  np.log10(kappa_max), n_kappa)
-        
-        # ρ grid on (0, 1), avoiding edges
-        rho_grid = np.linspace(0.001, 0.999, n_rho)
-        
-        # Meshgrid for vectorized computation
-        KAPPA, RHO = np.meshgrid(kappa_grid, rho_grid, indexing='ij')
-        
-        # Log of integrand components (vectorized)
-        mu = RHO * KAPPA
-        log_pois = np.where(mu > 0, w * np.log(mu) - mu - log_w_fact, -np.inf)
-        
-        rate = r_eff / lambda_s
-        log_gamma = (r_eff * np.log(rate) - gammaln(r_eff)
-                     + (r_eff - 1) * np.log(KAPPA) - rate * KAPPA)
-        
-        log_beta = ((alpha_s - 1) * np.log(RHO) 
-                    + (beta_s - 1) * np.log(1 - RHO)
-                    - betaln(alpha_s, beta_s))
-        
-        log_vals = log_pois + log_gamma + log_beta
-        
-        # Stable integration
-        finite_mask = np.isfinite(log_vals)
-        if not np.any(finite_mask):
-            return 0.0
-        
-        log_max = np.max(log_vals[finite_mask])
-        integrand = np.exp(log_vals - log_max)
-        integrand[~finite_mask] = 0.0
-        
-        # Trapezoidal: first over ρ, then over κ
-        integral_rho = np.trapezoid(integrand, rho_grid, axis=1)
-        integral = np.trapezoid(integral_rho, kappa_grid)
-        
-        return np.exp(log_max) * integral
-    
+
+    # One row per s, one column per ρ
+    s = np.logspace(np.log10(s_min), np.log10(s_max), n_s)
+    lambda_s = K0 / s
+    r_eff = 1.0 / (s / (1 - s_mean) + 1.0 / xi)     # compute_r_effective, vectorized
+    alpha_s = xi * s
+    beta_s = xi * (1 - s)
+
+    # The Beta density is narrowest at s = 1/2, where its width in t is
+    # 2/sqrt(ξ); keep at least two grid points per width (matters for ξ > 600).
+    n_rho = max(n_rho, int(np.ceil(2 * logit_range * np.sqrt(xi))))
+    t = np.linspace(-logit_range, logit_range, n_rho)
+    log_rho = log_expit(t)
+    log_one_minus_rho = log_expit(-t)
+
+    def log_nb(mean):
+        """log NB(w; r_eff, mean), for means of shape (n_s,) or (n_s, n_rho)."""
+        r = r_eff if np.ndim(mean) == 1 else r_eff[:, None]
+        return (gammaln(w + r) - gammaln(w + 1) - gammaln(r)
+                + r * (np.log(r) - np.log(r + mean))
+                + w * (np.log(mean) - np.log(r + mean)))
+
+    with np.errstate(divide='ignore', invalid='ignore', over='ignore'):
+        # Beta(ρ; α, β) dρ = ρ^α (1-ρ)^β / B(α, β) dt
+        log_beta_dt = (alpha_s[:, None] * log_rho[None, :]
+                       + beta_s[:, None] * log_one_minus_rho[None, :]
+                       - betaln(alpha_s, beta_s)[:, None])
+        integrand = np.exp(log_nb(np.exp(log_rho)[None, :] * lambda_s[:, None])
+                           + log_beta_dt)
+        integrand[~np.isfinite(integrand)] = 0.0   # β = 0 (s = 1): all mass at ρ = 1
+        inner = np.trapezoid(integrand, t, axis=1)
+
+        # ρ above the grid: NB at ρ = 1, times the Beta probability of that range
+        edge = expit(-logit_range)
+        above = np.where(beta_s > 0,
+                         betainc(np.maximum(beta_s, 1e-300), alpha_s, edge), 1.0)
+        inner = inner + np.exp(log_nb(lambda_s)) * above
+        # ρ below the grid: nothing is spent
+        if w == 0:
+            inner = inner + np.where(
+                beta_s > 0, betainc(alpha_s, np.maximum(beta_s, 1e-300), edge), 0.0)
+
     # Outer integral over s
-    def log_integrand_s(s):
-        inner = inner_integral(s)
-        if inner <= 0:
-            return -np.inf
-        return np.log(inner) + log_h(s, params)
-    
-    return _integrate_logspace(log_integrand_s, s_grid)
+    h = np.exp(params['sigma'] * np.log(s) - np.log(params['h_norm']))
+    return float(np.trapezoid(inner * h, s))
 
 
 def compute_Pw(w_values: np.ndarray, params: Dict,
                xi: Optional[float] = None,
                include_poisson: bool = True,
                verbose: bool = True,
-               n_kappa: int = 100, n_rho: int = 50, n_s: int = 200) -> Dict:
+               n_rho: int = 2000, n_s: int = 200) -> Dict:
     """
     Compute P(w) for an array of transaction sizes.
     
@@ -797,7 +790,7 @@ def compute_Pw(w_values: np.ndarray, params: Dict,
         Include Poisson reference
     verbose : bool
         Print progress
-    n_kappa, n_rho, n_s : int
+    n_rho, n_s : int
         Grid points for integration
         
     Returns
@@ -818,8 +811,8 @@ def compute_Pw(w_values: np.ndarray, params: Dict,
         print_params(params, xi)
         print(f"\nComputing P(w) for {n_w} values...")
         if not np.isinf(xi):
-            print(f"  Using Poisson-Gamma-Beta integration "
-                  f"(n_κ={n_kappa}, n_ρ={n_rho}, n_s={n_s})")
+            print(f"  Using Negative Binomial-Beta integration "
+                  f"(n_ρ={n_rho}, n_s={n_s})")
     
     for i, w in enumerate(w_values):
         if include_poisson:
@@ -828,8 +821,7 @@ def compute_Pw(w_values: np.ndarray, params: Dict,
         if np.isinf(xi):
             P_nb[i] = Pw_single_global(w, params)
         else:
-            P_nb[i] = Pw_single_local(w, params, xi,
-                                       n_kappa=n_kappa, n_rho=n_rho, n_s=n_s)
+            P_nb[i] = Pw_single_local(w, params, xi, n_rho=n_rho, n_s=n_s)
         
         if verbose:
             print(f"  w={w}: P_nb={P_nb[i]:.4e}")
@@ -853,8 +845,7 @@ def compute_Pw_xi_sweep(w_values: np.ndarray, params: Dict,
                         xi_values: List[float],
                         include_poisson: bool = True,
                         verbose: bool = True,
-                        n_kappa: int = 100, n_rho: int = 50, 
-                        n_s: int = 200) -> Dict:
+                        n_rho: int = 2000, n_s: int = 200) -> Dict:
     """
     Compute P(w) for multiple ξ values.
     
@@ -870,7 +861,7 @@ def compute_Pw_xi_sweep(w_values: np.ndarray, params: Dict,
         Include Poisson reference
     verbose : bool
         Print progress
-    n_kappa, n_rho, n_s : int
+    n_rho, n_s : int
         Grid points
         
     Returns
@@ -892,8 +883,8 @@ def compute_Pw_xi_sweep(w_values: np.ndarray, params: Dict,
         xi_strs = ['∞' if np.isinf(xi) else str(xi) for xi in xi_values]
         print(f"\nComputing P(w) for {n_w} values, ξ ∈ {{{', '.join(xi_strs)}}}")
         if xi_finite:
-            print(f"  Finite ξ: Poisson-Gamma-Beta integration "
-                  f"(n_κ={n_kappa}, n_ρ={n_rho}, n_s={n_s})")
+            print(f"  Finite ξ: Negative Binomial-Beta integration "
+                  f"(n_ρ={n_rho}, n_s={n_s})")
     
     for i, w in enumerate(w_values):
         if verbose:
@@ -906,10 +897,9 @@ def compute_Pw_xi_sweep(w_values: np.ndarray, params: Dict,
         for xi in xi_inf:
             P_w[xi][i] = Pw_single_global(w, params)
         
-        # Finite ξ — slow 2D integral
+        # Finite ξ — 2D integral (over ρ and s)
         for xi in xi_finite:
-            P_w[xi][i] = Pw_single_local(w, params, xi,
-                                          n_kappa=n_kappa, n_rho=n_rho, n_s=n_s)
+            P_w[xi][i] = Pw_single_local(w, params, xi, n_rho=n_rho, n_s=n_s)
             if verbose:
                 print(f"    ξ={xi}: P(w)={P_w[xi][i]:.4e}")
     
@@ -936,7 +926,7 @@ def Pm_poisson_analytical(m: int, params: Dict) -> float:
     """
     Compute P(m) for Poisson using analytical incomplete gamma formula.
     
-    From SM Eq. 18:
+    From SM Eq. 14:
         P(m) ∝ [Γ(a, x_min) - Γ(a, x_max)] / m!
     
     where a = m - σ - 1, x_min = K₀/s_max, x_max = K₀/s_min.

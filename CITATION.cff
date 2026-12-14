@@ -8,8 +8,8 @@ authors:
     given-names: "Carolina E."
   - family-names: Cellerini
     given-names: Claudio
-version: "0.1.0-alpha"
-date-released: "2026-05-23"
+version: "0.1.1-beta"
+date-released: "2026-12-14"
 license: MIT
 repository-code: "https://github.com/carolinamattsson/transactions"
 keywords:
